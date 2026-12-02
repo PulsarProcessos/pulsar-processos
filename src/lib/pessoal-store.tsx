@@ -72,6 +72,11 @@ export type ContaFixa = {
   categoriaId?: string;
   inicio: string; // 1º dia do primeiro mês em que a conta vale (AAAA-MM-01)
   ativa: boolean;
+  /**
+   * Paga aos poucos (ex.: mercado): o valor é o previsto do mês e cada compra vira um lançamento
+   * parcial. Falso = paga de uma vez com "Paguei".
+   */
+  emPartes: boolean;
 };
 
 export type Divida = {
@@ -98,6 +103,8 @@ export type LancamentoPessoal = {
   parcelaNumero?: number;
   contaFixaId?: string;
   competencia?: string;
+  /** Compra de uma conta fixa paga aos poucos (pode haver várias no mesmo mês). */
+  parcial?: boolean;
   obs?: string;
 };
 
@@ -202,7 +209,7 @@ const mapRenda = (r: any): Renda => ({
 });
 const mapContaFixa = (r: any): ContaFixa => ({
   id: r.id, descricao: r.descricao, valor: num(r.valor), diaVencimento: r.dia_vencimento,
-  categoriaId: opt(r.categoria_id), inicio: r.inicio, ativa: r.ativa,
+  categoriaId: opt(r.categoria_id), inicio: r.inicio, ativa: r.ativa, emPartes: r.em_partes === true,
 });
 const mapDivida = (r: any): Divida => ({
   id: r.id, descricao: r.descricao, credor: opt(r.credor), valorParcela: num(r.valor_parcela),
@@ -213,7 +220,7 @@ const mapLanc = (r: any): LancamentoPessoal => ({
   id: r.id, data: r.data, descricao: r.descricao, tipo: r.tipo, valor: num(r.valor),
   status: r.status, categoriaId: opt(r.categoria_id), dividaId: opt(r.divida_id),
   parcelaNumero: opt(r.parcela_numero), contaFixaId: opt(r.conta_fixa_id),
-  competencia: opt(r.competencia), obs: opt(r.obs),
+  competencia: opt(r.competencia), parcial: r.parcial === true, obs: opt(r.obs),
 });
 
 const rendaToDb = (r: Partial<Renda>) => ({
@@ -230,6 +237,7 @@ const contaFixaToDb = (c: Partial<ContaFixa>) => ({
   ...(c.categoriaId !== undefined && { categoria_id: c.categoriaId || null }),
   ...(c.inicio !== undefined && { inicio: c.inicio }),
   ...(c.ativa !== undefined && { ativa: c.ativa }),
+  ...(c.emPartes !== undefined && { em_partes: c.emPartes }),
 });
 const lancToDb = (l: Partial<LancamentoPessoal>) => ({
   ...(l.data !== undefined && { data: l.data }),
@@ -240,6 +248,7 @@ const lancToDb = (l: Partial<LancamentoPessoal>) => ({
   ...(l.categoriaId !== undefined && { categoria_id: l.categoriaId || null }),
   ...(l.contaFixaId !== undefined && { conta_fixa_id: l.contaFixaId || null }),
   ...(l.competencia !== undefined && { competencia: l.competencia || null }),
+  ...(l.parcial !== undefined && { parcial: l.parcial }),
   ...(l.obs !== undefined && { obs: l.obs || null }),
 });
 
@@ -268,6 +277,9 @@ type Ctx = Estado & {
   updateContaFixa: (id: string, c: Partial<ContaFixa>) => Promise<boolean>;
   removeContaFixa: (id: string) => Promise<void>;
   pagarContaFixa: (c: ContaFixa, ano: number, mes: number) => Promise<boolean>;
+  lancarGastoContaFixa: (
+    c: ContaFixa, ano: number, mes: number, g: { data: string; descricao: string; valor: number },
+  ) => Promise<boolean>;
   salvarDivida: (d: DividaInput, id?: string) => Promise<boolean>;
   removeDivida: (id: string) => Promise<void>;
   addLancamento: (l: Omit<LancamentoPessoal, "id">) => Promise<LancamentoPessoal | null>;
@@ -474,6 +486,24 @@ export function PessoalProvider({ children }: { children: ReactNode }) {
     if (novo) setEstado((p) => ({ ...p, lancamentos: [novo, ...p.lancamentos].sort(ordenarLanc) }));
     return !!novo;
   }, []);
+  /** Uma compra de uma conta paga aos poucos: entra no previsto do mês (competência) da conta. */
+  const lancarGastoContaFixa = useCallback(async (
+    c: ContaFixa, ano: number, mes: number, g: { data: string; descricao: string; valor: number },
+  ) => {
+    const novo = await inserir("pessoal_lancamentos", lancToDb({
+      data: g.data,
+      descricao: g.descricao.trim() || c.descricao,
+      tipo: "Despesa",
+      valor: g.valor,
+      status: "Pago",
+      categoriaId: c.categoriaId,
+      contaFixaId: c.id,
+      competencia: competenciaDe(ano, mes),
+      parcial: true,
+    }), mapLanc);
+    if (novo) setEstado((p) => ({ ...p, lancamentos: [novo, ...p.lancamentos].sort(ordenarLanc) }));
+    return !!novo;
+  }, []);
 
   // ----- Dívidas -----
   const salvarDivida = useCallback(async (d: DividaInput, id?: string) => {
@@ -608,7 +638,7 @@ export function PessoalProvider({ children }: { children: ReactNode }) {
         ...estado,
         addCategoria, updateCategoria, removeCategoria,
         addRenda, updateRenda, removeRenda,
-        addContaFixa, updateContaFixa, removeContaFixa, pagarContaFixa,
+        addContaFixa, updateContaFixa, removeContaFixa, pagarContaFixa, lancarGastoContaFixa,
         salvarDivida, removeDivida,
         addLancamento, updateLancamento, removeLancamento,
         usarDivisaoSugerida, salvarDestinos, ligarCategoriaDestino,
@@ -679,13 +709,22 @@ export type LinhaMes = {
   status: StatusPag;
   origem: "lancamento" | "parcela" | "conta_fixa";
   lancamento?: LancamentoPessoal;
-  /** Conta fixa que ainda não foi paga neste mês (não existe lançamento para ela). */
+  /**
+   * Conta fixa desta linha quando ela ainda não virou lançamento: a paga de uma vez que falta pagar,
+   * ou o previsto de uma conta paga aos poucos.
+   */
   contaFixa?: ContaFixa;
+  /**
+   * Só na linha do previsto de uma conta paga aos poucos. O valor da linha é o que falta gastar
+   * (zero quando já gastou tudo ou quando o mês acabou: o que conta é o que foi gasto).
+   */
+  previsto?: { valor: number; gasto: number; mesFechado: boolean };
 };
 
 /**
  * Tudo o que entra e sai num mês: os lançamentos com data no mês (inclusive parcelas de dívida e
- * contas fixas já pagas) e as contas fixas que valem no mês e ainda não foram pagas.
+ * contas fixas já pagas), as contas fixas que valem no mês e ainda não foram pagas e, das contas
+ * pagas aos poucos, uma linha com o que ainda falta gastar do previsto.
  */
 export function linhasDoMes(
   dados: { lancamentos: LancamentoPessoal[]; contasFixas: ContaFixa[]; dividas: Divida[] },
@@ -694,6 +733,7 @@ export function linhasDoMes(
 ): LinhaMes[] {
   const chave = chaveMes(ano, mes);
   const competencia = competenciaDe(ano, mes);
+  const nomeConta = (id: string) => dados.contasFixas.find((c) => c.id === id)?.descricao;
   const lista: LinhaMes[] = dados.lancamentos
     .filter((l) => l.data.startsWith(chave))
     .map((l) => {
@@ -704,7 +744,9 @@ export function linhasDoMes(
         descricao: l.descricao,
         detalhe: divida
           ? `Parcela ${l.parcelaNumero}/${divida.totalParcelas}`
-          : l.contaFixaId ? "Conta fixa" : undefined,
+          : l.contaFixaId
+            ? (l.parcial ? `Parte de ${nomeConta(l.contaFixaId) ?? "uma conta fixa"}` : "Conta fixa")
+            : undefined,
         categoriaId: l.categoriaId,
         tipo: l.tipo,
         valor: l.valor,
@@ -714,11 +756,31 @@ export function linhasDoMes(
       };
     });
   // Contas fixas: aparecem todo mês a partir do início, até serem pagas.
-  const pagas = new Set(
-    dados.lancamentos.filter((l) => l.contaFixaId && l.competencia === competencia).map((l) => l.contaFixaId),
-  );
+  const doMes = dados.lancamentos.filter((l) => l.contaFixaId && l.competencia === competencia);
+  const pagas = new Set(doMes.map((l) => l.contaFixaId));
+  const mesFechado = competencia < competenciaDe(new Date().getFullYear(), new Date().getMonth() + 1);
   for (const c of dados.contasFixas) {
-    if (!c.ativa || c.inicio > competencia || pagas.has(c.id)) continue;
+    if (!c.ativa || c.inicio > competencia) continue;
+    if (c.emPartes) {
+      // Aos poucos: as compras já aparecem acima (lançamentos); aqui entra o que falta do previsto.
+      const gasto = doMes.filter((l) => l.contaFixaId === c.id).reduce((s, l) => s + l.valor, 0);
+      const falta = mesFechado ? 0 : Math.max(Math.round((c.valor - gasto) * 100) / 100, 0);
+      lista.push({
+        chave: `cf-${c.id}`,
+        data: dataNoMes(ano, mes, 31),
+        descricao: c.descricao,
+        detalhe: `Aos poucos · gastei ${brl(gasto)} de ${brl(c.valor)}`,
+        categoriaId: c.categoriaId,
+        tipo: "Despesa",
+        valor: falta,
+        status: falta > 0 ? "Pendente" : "Pago",
+        origem: "conta_fixa",
+        contaFixa: c,
+        previsto: { valor: c.valor, gasto, mesFechado },
+      });
+      continue;
+    }
+    if (pagas.has(c.id)) continue;
     lista.push({
       chave: `cf-${c.id}`,
       data: dataNoMes(ano, mes, c.diaVencimento),

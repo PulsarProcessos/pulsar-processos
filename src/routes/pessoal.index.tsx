@@ -48,7 +48,8 @@ function MeuCaminho() {
     // Vencidas: a mesma regra do Dia a dia — lançamentos a pagar com data passada e as contas
     // fixas deste mês ainda não pagas cujo dia já passou.
     const vencidasLanc = lancamentos.filter((l) => l.tipo === "Despesa" && l.status === "Pendente" && l.data < hojeStr);
-    const vencidasFixas = linhas.filter((l) => l.contaFixa && l.data < hojeStr);
+    // O previsto de uma conta paga aos poucos não vence: é o que ainda dá para gastar.
+    const vencidasFixas = linhas.filter((l) => l.contaFixa && !l.previsto && l.data < hojeStr);
     const vencidas = {
       qtd: vencidasLanc.length + vencidasFixas.length,
       total: [...vencidasLanc, ...vencidasFixas].reduce((s, l) => s + l.valor, 0),
@@ -68,7 +69,7 @@ function MeuCaminho() {
       const a = ref.getFullYear(), m = ref.getMonth() + 1;
       const ls = linhasDoMes({ lancamentos, contasFixas, dividas }, a, m);
       const r = rendaDoMes(rendas, a, m);
-      if (r === 0 && ls.length === 0) continue;
+      if (r === 0 && !ls.some((l) => l.valor > 0)) continue;
       sobras.push(ls.reduce((s, l) => s + (l.tipo === "Receita" ? l.valor : -l.valor), r));
     }
     const sobraMedia = sobras.length ? sobras.reduce((s, v) => s + v, 0) / sobras.length : null;

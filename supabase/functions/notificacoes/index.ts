@@ -103,7 +103,8 @@ async function avisosDoDia(admin: Admin, userIds: string[], hoje: string) {
         .in("user_id", comPessoal).eq("tipo", "Despesa").eq("status", "Pendente").eq("data", hoje),
       admin.from("pessoal_contas_fixas")
         .select("id, user_id, descricao, valor, dia_vencimento")
-        .in("user_id", comPessoal).eq("ativa", true).lte("inicio", competencia),
+        // Conta paga aos poucos (ex.: mercado) não "vence": não entra no aviso do dia.
+        .in("user_id", comPessoal).eq("ativa", true).eq("em_partes", false).lte("inicio", competencia),
     ]);
     const contasHoje = (contas ?? []).filter((c: { dia_vencimento: number }) => dataNoMes(ano, mes, c.dia_vencimento) === hoje);
     let pagas = new Set<string>();

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { AlertTriangle, Check, Pencil, Plus, Search, Trash2, Undo2 } from "lucide-react";
+import { AlertTriangle, Check, Pencil, Plus, Search, ShoppingCart, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table";
 import { MesNavegador } from "@/components/pessoal/mes-navegador";
 import { LancamentoForm } from "@/components/pessoal/lancamento-form";
+import { GastoAosPoucosForm } from "@/components/pessoal/gasto-aos-poucos-form";
 import { ProximoPasso } from "@/components/proximo-passo";
 import {
   usePessoal, brl, chaveMes, formatarData, hojeISO, linhasDoMes, rendaDoMes,
@@ -36,6 +37,8 @@ function Movimentacoes() {
   const [filtro, setFiltro] = useState<Filtro>("todos");
   const [busca, setBusca] = useState("");
   const [form, setForm] = useState<{ aberto: boolean; editando?: LancamentoPessoal }>({ aberto: false });
+  // Linha do previsto de uma conta paga aos poucos em que se vai lançar uma compra.
+  const [gastoEm, setGastoEm] = useState<Linha | null>(null);
 
   const chave = chaveMes(ano, mes);
   const hojeStr = hojeISO();
@@ -67,9 +70,10 @@ function Movimentacoes() {
 
   const termo = busca.trim().toLowerCase();
   const visiveis = linhas.filter((l) => {
-    if (termo && !l.descricao.toLowerCase().includes(termo)) return false;
+    // O detalhe entra na busca: "mercado" acha as compras feitas dentro de "Mercado".
+    if (termo && !`${l.descricao} ${l.detalhe ?? ""}`.toLowerCase().includes(termo)) return false;
     if (filtro === "a-pagar") return l.tipo === "Despesa" && l.status === "Pendente";
-    if (filtro === "pagos") return l.tipo === "Despesa" && l.status === "Pago";
+    if (filtro === "pagos") return l.tipo === "Despesa" && l.status === "Pago" && !l.previsto;
     if (filtro === "entradas") return l.tipo === "Receita";
     return true;
   });
@@ -97,12 +101,30 @@ function Movimentacoes() {
     await removeLancamento(l.id);
   };
 
+  // Compra de uma conta paga aos poucos: apagar devolve o valor para o que falta gastar.
+  const excluirCompra = async (l: LancamentoPessoal) => {
+    const conta = contasFixas.find((c) => c.id === l.contaFixaId)?.descricao;
+    if (!confirm(`Excluir a compra "${l.descricao}" (${brl(l.valor)})?${conta ? ` O valor volta para o que falta gastar em ${conta}.` : ""}`)) return;
+    await removeLancamento(l.id);
+  };
+
   const dataPadrao = chave === hojeStr.slice(0, 7) ? hojeStr : `${chave}-01`;
 
   // Mesmos botões na tabela (computador) e nos cartões (celular).
-  const acoes = (l: Linha) => (
+  const acoes = (l: Linha) => l.previsto ? (
     <div className="flex justify-end gap-1">
-      {l.status === "Pendente" ? (
+      <Button size="sm" variant="outline" className="h-8" onClick={() => setGastoEm(l)}>
+        <ShoppingCart className="h-4 w-4" /> Lançar gasto
+      </Button>
+    </div>
+  ) : (
+    <div className="flex justify-end gap-1">
+      {l.lancamento?.parcial ? (
+        <Button size="icon" variant="ghost" className="h-8 w-8 text-red-500" title="Excluir compra" aria-label="Excluir compra"
+          onClick={() => excluirCompra(l.lancamento!)}>
+          <Trash2 className="h-4 w-4" />
+        </Button>
+      ) : l.status === "Pendente" ? (
         <Button size="sm" variant="outline" className="h-8" onClick={() => marcarPago(l)}>
           <Check className="h-4 w-4" /> {l.tipo === "Receita" ? "Recebi" : "Paguei"}
         </Button>
@@ -127,7 +149,26 @@ function Movimentacoes() {
     </div>
   );
 
+  // Quanto do previsto de uma conta aos poucos já foi gasto (vermelho quando passa).
+  const barra = (l: Linha) => {
+    if (!l.previsto) return null;
+    const { valor, gasto } = l.previsto;
+    const pct = valor > 0 ? Math.min((gasto / valor) * 100, 100) : 0;
+    return (
+      <div className="mt-1.5 h-1.5 w-full max-w-56 overflow-hidden rounded-full bg-muted" aria-hidden>
+        <div className={`h-full rounded-full ${gasto > valor + 0.004 ? "bg-red-500" : "bg-primary"}`} style={{ width: `${pct}%` }} />
+      </div>
+    );
+  };
+
   const situacao = (l: Linha) => {
+    if (l.previsto) {
+      const { valor, gasto, mesFechado } = l.previsto;
+      if (gasto > valor + 0.004) return <Badge variant="destructive">Passou do previsto</Badge>;
+      if (l.status === "Pendente") return <Badge variant="secondary">Falta gastar</Badge>;
+      if (mesFechado && gasto < valor) return <Badge variant="outline">Mês fechado</Badge>;
+      return <Badge className="bg-emerald-600 hover:bg-emerald-600">Completo</Badge>;
+    }
     if (l.tipo === "Receita") {
       return l.status === "Pago"
         ? <Badge className="bg-emerald-600 hover:bg-emerald-600">Recebido</Badge>
@@ -217,6 +258,7 @@ function Movimentacoes() {
                         {l.detalhe ? ` · ${l.detalhe}` : ""}
                         {nomeCategoria(l.categoriaId) ? ` · ${nomeCategoria(l.categoriaId)}` : ""}
                       </p>
+                      {barra(l)}
                       <div className="mt-1.5">{situacao(l)}</div>
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-1.5">
@@ -248,6 +290,7 @@ function Movimentacoes() {
                         <TableCell>
                           <div className="font-medium">{l.descricao}</div>
                           {l.detalhe && <div className="text-xs text-muted-foreground">{l.detalhe}</div>}
+                          {barra(l)}
                         </TableCell>
                         <TableCell className="text-muted-foreground">{nomeCategoria(l.categoriaId) ?? "—"}</TableCell>
                         <TableCell className={`text-right tabular-nums ${l.tipo === "Receita" ? "text-emerald-600" : ""}`}>
@@ -274,6 +317,19 @@ function Movimentacoes() {
             editando={form.editando}
             dataPadrao={dataPadrao}
             onConcluir={() => setForm({ aberto: false })}
+          />
+        )}
+      </Dialog>
+
+      <Dialog open={!!gastoEm} onOpenChange={(v) => { if (!v) setGastoEm(null); }}>
+        {gastoEm?.contaFixa && gastoEm.previsto && (
+          <GastoAosPoucosForm
+            conta={gastoEm.contaFixa}
+            ano={ano}
+            mes={mes}
+            gasto={gastoEm.previsto.gasto}
+            dataPadrao={dataPadrao}
+            onConcluir={() => setGastoEm(null)}
           />
         )}
       </Dialog>
