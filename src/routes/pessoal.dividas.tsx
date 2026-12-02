@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { Check, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDownUp, Check, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ProximoPasso } from "@/components/proximo-passo";
 import {
   usePessoal, brl, formatarData, formatarMesAno, hojeISO, resumirDivida, Divida, ResumoDivida,
@@ -26,15 +27,55 @@ export const Route = createFileRoute("/pessoal/dividas")({
 
 const SEM_CATEGORIA = "__none__";
 
+type Situacao = "todas" | "em-dia" | "atrasadas" | "quitadas";
+type Ordem = "perto" | "longe";
+
+/** Mesma regra do selo do cartão: quitada, em atraso ou em dia. */
+function situacaoDa(r: ResumoDivida): Exclude<Situacao, "todas"> {
+  if (r.quitada) return "quitadas";
+  return r.emAtraso ? "atrasadas" : "em-dia";
+}
+
+/** Para a busca: sem acento e sem diferença de maiúsculas ("joão" acha "Joao"). */
+const paraBusca = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+
 function Dividas() {
   const { dividas, lancamentos, carregando } = usePessoal();
   const [form, setForm] = useState<{ aberto: boolean; editando?: Divida }>({ aberto: false });
+  const [busca, setBusca] = useState("");
+  const [situacao, setSituacao] = useState<Situacao>("todas");
+  const [ordem, setOrdem] = useState<Ordem>("perto");
+
+  const todas = useMemo(
+    () => dividas.map((d) => ({ divida: d, resumo: resumirDivida(d, lancamentos) })),
+    [dividas, lancamentos],
+  );
+
+  // Sugestões da busca: as pessoas/empresas com quem há dívida.
+  const credores = useMemo(
+    () => [...new Set(dividas.map((d) => d.credor?.trim()).filter((c): c is string => !!c))]
+      .sort((a, b) => a.localeCompare(b, "pt-BR")),
+    [dividas],
+  );
+
+  const termo = paraBusca(busca);
+  const filtrando = termo !== "" || situacao !== "todas";
 
   const lista = useMemo(() => {
-    const comResumo = dividas.map((d) => ({ divida: d, resumo: resumirDivida(d, lancamentos) }));
-    // Em andamento primeiro; quitadas no fim.
-    return comResumo.sort((a, b) => Number(a.resumo.quitada) - Number(b.resumo.quitada));
-  }, [dividas, lancamentos]);
+    const sentido = ordem === "perto" ? 1 : -1;
+    return todas
+      .filter(({ divida }) => !termo || paraBusca(`${divida.credor ?? ""} ${divida.descricao}`).includes(termo))
+      .filter(({ resumo }) => situacao === "todas" || situacaoDa(resumo) === situacao)
+      .sort((a, b) => {
+        // Quitadas sempre no fim; as outras pelas parcelas que faltam (depois, pela data da última).
+        if (a.resumo.quitada !== b.resumo.quitada) return a.resumo.quitada ? 1 : -1;
+        const faltam = (a.resumo.total - a.resumo.pagas) - (b.resumo.total - b.resumo.pagas);
+        const fim = (a.resumo.ultimaData ?? "").localeCompare(b.resumo.ultimaData ?? "");
+        return sentido * (faltam || fim || a.resumo.valorRestante - b.resumo.valorRestante);
+      });
+  }, [todas, termo, situacao, ordem]);
+
+  const limparFiltros = () => { setBusca(""); setSituacao("todas"); };
 
   const totais = useMemo(() => {
     const mesAtual = hojeISO().slice(0, 7);
@@ -61,6 +102,51 @@ function Dividas() {
         </Button>
       </div>
 
+      {todas.length > 0 && (
+        <div className="space-y-2">
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <div className="relative lg:w-72">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input value={busca} onChange={(e) => setBusca(e.target.value)} list="credores-dividas"
+                placeholder="Buscar por pessoa ou descrição" aria-label="Buscar dívidas" className="h-9 pl-9" />
+              <datalist id="credores-dividas">
+                {credores.map((c) => <option key={c} value={c} />)}
+              </datalist>
+            </div>
+            <Tabs value={situacao} onValueChange={(v) => setSituacao(v as Situacao)}>
+              <TabsList className="grid w-full grid-cols-4 lg:inline-flex lg:w-auto">
+                <TabsTrigger value="todas">Todas</TabsTrigger>
+                <TabsTrigger value="em-dia">Em dia</TabsTrigger>
+                <TabsTrigger value="atrasadas">Atrasadas</TabsTrigger>
+                <TabsTrigger value="quitadas">Quitadas</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Select value={ordem} onValueChange={(v) => setOrdem(v as Ordem)}>
+              <SelectTrigger className="h-9 lg:ml-auto lg:w-60" aria-label="Ordenar dívidas">
+                {/* div, não span: o SelectTrigger corta o 1º span em uma linha e quebraria o ícone para cima. */}
+                <div className="flex min-w-0 items-center gap-2">
+                  <ArrowDownUp className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <SelectValue />
+                </div>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="perto">Mais perto de acabar</SelectItem>
+                <SelectItem value="longe">Mais longe de acabar</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          {filtrando && (
+            <div className="flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
+              <span>
+                Mostrando {lista.length} de {todas.length} {todas.length === 1 ? "dívida" : "dívidas"}
+                {lista.length > 0 && " · os totais abaixo são só destas"}
+              </span>
+              <Button variant="link" size="sm" className="h-auto p-0" onClick={limparFiltros}>Limpar filtros</Button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid gap-4 sm:grid-cols-3">
         {cards.map((c) => (
           <Card key={c.titulo} className="border-border/60">
@@ -74,10 +160,17 @@ function Dividas() {
 
       {carregando ? (
         <p className="py-6 text-center text-sm text-muted-foreground">Carregando...</p>
-      ) : lista.length === 0 ? (
+      ) : todas.length === 0 ? (
         <Card className="border-border/60">
           <CardContent className="py-10 text-center text-sm text-muted-foreground">
             Nenhuma dívida cadastrada. Clique em "Nova dívida" para começar.
+          </CardContent>
+        </Card>
+      ) : lista.length === 0 ? (
+        <Card className="border-border/60">
+          <CardContent className="space-y-2 py-10 text-center text-sm text-muted-foreground">
+            <p>Nenhuma dívida encontrada com esses filtros.</p>
+            <Button variant="outline" size="sm" onClick={limparFiltros}>Limpar filtros</Button>
           </CardContent>
         </Card>
       ) : (
