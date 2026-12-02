@@ -146,6 +146,10 @@ npx eslint <arquivos> --rule "prettier/prettier: off"
   enviar por `scp`/`ssh` para o host `hostinger-devalor`, pasta
   `domains/devalorepulsar.com.br/public_html/pulsar`. Ordem: `assets/`, demais arquivos, `sw.js`,
   `index.html` por último; depois `chmod 755` nas pastas e só então apagar arquivos antigos.
+  Faça tudo em **uma** conexão (pacote pela entrada padrão do `ssh`, script como comando): a
+  Hostinger bloqueia o SSH por vários minutos depois de muitas conexões seguidas. Desde 29/11/2026 a
+  hospedagem é outro servidor, com apps Node (Devalor, Segnut) e `.htaccess` de Passenger na
+  `public_html`; a pasta `pulsar` é só do Pulsar — não mexa nas outras.
 - O `.htaccess` da pasta-pai tem um CSP com `connect-src 'none'`; o `public/.htaccess` do Pulsar usa
   `Header set` (não `always set`) para sobrescrevê-lo. Ao chamar um domínio novo, inclua-o no CSP.
 - Commits vão direto na `main`, em português; publicar e commitar só com o OK do Alan.
