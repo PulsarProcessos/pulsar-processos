@@ -61,6 +61,10 @@ npx eslint <arquivos> --rule "prettier/prettier: off"
   Meu caminho. `patrimonio()` (bens − o que falta das dívidas) e `divisaoDoMes()` (planejado = tudo
   que entra no mês × percentual; usado = gastos cuja categoria aponta para o destino, o resto vai
   para o destino `padrao`) são usadas por Bens, Divisão da renda, Metas e Meu caminho.
+- Conta fixa "aos poucos" (`em_partes`, ex.: mercado): o valor é o previsto do mês; cada compra é um
+  lançamento `parcial` com `conta_fixa_id` + `competencia`. `linhasDoMes` põe uma linha `previsto`
+  (último dia do mês) com o que falta gastar — zero em mês que já acabou — e ela nunca "vence". O
+  índice único de um pagamento por conta/mês vale só para `not parcial`.
 - Parte 3 do Pessoal (migration `20261126120000`): `pessoal_destinos`, `pessoal_categorias.destino_id`,
   `pessoal_bens`, `pessoal_metas` (sonho/renda/patrimônio) e `pessoal_meta_passos` (plano de ação).
   A divisão sugerida é criada pela RPC `pessoal_usar_divisao_sugerida()` (security invoker), que
